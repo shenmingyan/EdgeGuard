@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ServiceManagement
 
 private struct WindowGeometry {
     let x: CGFloat
@@ -101,9 +102,27 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        configureDefaultLaunchAtLogin()
         makeStatusItem()
         requestAccessibility()
         installEventTap()
+    }
+
+    private func configureDefaultLaunchAtLogin() {
+        let defaults = UserDefaults.standard
+        let configuredKey = "didConfigureLaunchAtLogin"
+        guard !defaults.bool(forKey: configuredKey) else { return }
+
+        do {
+            try SMAppService.mainApp.register()
+        } catch {
+            NSLog("EdgeGuard could not enable launch at login by default: %@", error.localizedDescription)
+        }
+        defaults.set(true, forKey: configuredKey)
+    }
+
+    private var launchAtLoginStatus: SMAppService.Status {
+        SMAppService.mainApp.status
     }
 
     private func requestAccessibility() {
@@ -157,8 +176,19 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
         hint.isEnabled = false
         menu.addItem(hint)
 
-        let startup = NSMenuItem(title: "开机自动启动：已启用", action: nil, keyEquivalent: "")
-        startup.isEnabled = false
+        let startupTitle: String
+        switch launchAtLoginStatus {
+        case .enabled:
+            startupTitle = "开机自动启动"
+        case .requiresApproval:
+            startupTitle = "开机自动启动（需要在系统设置批准）"
+        default:
+            startupTitle = "开机自动启动"
+        }
+        let startup = NSMenuItem(title: startupTitle,
+                                 action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        startup.target = self
+        startup.state = launchAtLoginStatus == .enabled ? .on : .off
         menu.addItem(startup)
 
         menu.addItem(.separator())
@@ -171,6 +201,26 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
     @objc private func toggleEnabled() {
         enabled.toggle()
         resetDrag()
+        rebuildMenu()
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            switch launchAtLoginStatus {
+            case .enabled:
+                try SMAppService.mainApp.unregister()
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "无法更改开机自动启动"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "确定")
+            alert.runModal()
+        }
         rebuildMenu()
     }
 

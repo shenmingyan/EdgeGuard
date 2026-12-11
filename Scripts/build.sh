@@ -14,7 +14,8 @@ mkdir -p "$BUILD" "$MACOS" "$RESOURCES"
 xcrun swiftc "$ROOT/Sources/EdgeGuard/main.swift" \
   -o "$BUILD/EdgeGuard" \
   -framework AppKit \
-  -framework ApplicationServices
+  -framework ApplicationServices \
+  -framework ServiceManagement
 
 cp "$BUILD/EdgeGuard" "$MACOS/EdgeGuard"
 cp "$ROOT/Assets/EdgeGuard.icns" "$RESOURCES/EdgeGuard.icns"
@@ -33,8 +34,8 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>EdgeGuard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict>

@@ -42,9 +42,33 @@ Instead of moving a window back after it has crossed an edge, EdgeGuard clamps t
 
 > The public binary currently uses an ad-hoc signature and is not notarized. If Gatekeeper blocks it, choose **Open Anyway** in System Settings → Privacy & Security.
 
+## Recommended macOS settings
+
+To keep windows at their original size, open:
+
+```text
+System Settings → Desktop & Dock → Windows
+```
+
+Consider turning off:
+
+- **Drag windows to left or right edge of screen to tile**;
+- **Drag windows to menu bar to fill screen**.
+
+With these options disabled, EdgeGuard only constrains window position and macOS will not tile or fill the window at an edge. You may keep either option enabled if you still want that native tiling behavior; EdgeGuard never changes these preferences automatically.
+
 ## Multi-display and Sidecar
 
 Each display uses its own visible frame, excluding its menu bar and Dock. Screen boundaries are walls by default. Hold **Option (⌥)** during a drag to move a window across displays.
+
+## Known limitation
+
+When a window is fully tiled or filled by macOS while EdgeGuard is enabled:
+
+- resizing from the **bottom-left or bottom-right corner** works;
+- resizing from the **top-left or top-right corner** may not work.
+
+The top area overlaps the title-bar drag region, so EdgeGuard prioritizes window movement and protects the top boundary. Temporarily pause EdgeGuard from its menu-bar icon when you need to resize a filled window from a top corner.
 
 ## Build from source
 
