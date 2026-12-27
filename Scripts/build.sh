@@ -34,13 +34,23 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>EdgeGuard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.1.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>1.1.1</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
-echo "Built: $APP"
+# Reuse the project's existing local signing identity when available, so
+# macOS Accessibility approval survives local upgrades. Explicit overrides
+# still take precedence; other build machines retain the ad-hoc fallback.
+if [[ -n "${EDGEGUARD_SIGN_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="$EDGEGUARD_SIGN_IDENTITY"
+elif security find-identity -v -p codesigning | grep -Fq '"EdgeGuard Local Code Signing"'; then
+  SIGN_IDENTITY="EdgeGuard Local Code Signing"
+else
+  SIGN_IDENTITY="-"
+fi
+codesign --force --deep --options runtime --sign "$SIGN_IDENTITY" "$APP"
+echo "Built: $APP (signed with: $SIGN_IDENTITY)"
