@@ -225,6 +225,61 @@ private func windowDragHit(at point: CGPoint, diagnostic: ((String) -> Void)? = 
     return nil
 }
 
+// Custom chrome may expose only AXApplication or unknown control roles.
+// Pick the frontmost normal window by geometry, then resolve that exact
+// window through AX.  Never inspect names, titles or content, never capture
+// a browser tab through this fallback, and never bypass AX permission.
+private func observedCustomWindow(at point: CGPoint, diagnostic: ((String) -> Void)? = nil) -> WindowDragHit? {
+    guard AXIsProcessTrusted(),
+          let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                              kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for row in rows {
+        guard (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+              let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+              pid != ProcessInfo.processInfo.processIdentifier,
+              let rawBounds = row[kCGWindowBounds as String] as? [String: CGFloat],
+              let x = rawBounds["X"], let y = rawBounds["Y"],
+              let w = rawBounds["Width"], let h = rawBounds["Height"] else { continue }
+        let frame = CGRect(x: x, y: y, width: w, height: h)
+        guard frame.contains(point) else { continue }
+        // Do not fall through a frontmost browser or inaccessible app to
+        // some unrelated window underneath it.
+        if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+           browserBundleIDs.contains(id) { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        guard AXUIElementSetMessagingTimeout(app, 0.06) == .success else { return nil }
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
+              let windows = raw as? [AXUIElement] else { return nil }
+        // The AX window and WindowServer frame must describe the same
+        // visible window. Ambiguous matches are deliberately left alone.
+        let matches = windows.prefix(32).filter { window in
+            guard AXUIElementSetMessagingTimeout(window, 0.04) == .success,
+                  let g = geometry(of: window) else { return false }
+            return abs(g.x-x) <= 3 && abs(g.y-y) <= 3 &&
+                   abs(g.width-w) <= 3 && abs(g.height-h) <= 3
+        }
+        guard matches.count == 1, let window = matches.first,
+              !isBrowserWindow(window) else { diagnostic?("fallbackNoUniqueWindow"); return nil }
+        diagnostic?("fallbackMatchedWindow")
+        return WindowDragHit(window: window, originalHit: window,
+                             roles: ["AXWindow"], needsObservedMovement: true)
+    }
+    return nil
+}
+
+private func observedMotionTracksPointer(initial: WindowGeometry, current: WindowGeometry,
+                                         start: CGPoint, cursor: CGPoint) -> Bool {
+    guard sameWindowSize(initial, current), movedWindow(initial, current) else { return false }
+    let dx = current.x - initial.x, dy = current.y - initial.y
+    let px = cursor.x - start.x, py = cursor.y - start.y
+    let windowTravel = hypot(dx, dy), pointerTravel = hypot(px, py)
+    guard pointerTravel >= 2, windowTravel >= 1 else { return false }
+    // Require the same direction and a displacement plausibly belonging
+    // to this drag, tolerating asynchronous application geometry updates.
+    return dx * px + dy * py > 0 && windowTravel <= pointerTravel + 24
+}
+
 private func cgFrame(for screen: NSScreen, visible: Bool) -> CGRect {
     let source = visible ? screen.visibleFrame : screen.frame
     let primaryTop = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? source.maxY
@@ -310,14 +365,34 @@ private struct WallIntent {
     }
 }
 
+private func retainedWallIntent(previous: WallIntent, raw: CGPoint,
+                                constrained: CGPoint, start: CGPoint,
+                                window: WindowGeometry, bounds: CGRect) -> WallIntent {
+    var next = WallIntent(raw: raw, delivered: constrained)
+    let low = start.x + min(bounds.minX, window.x) - window.x
+    let high = start.x + max(bounds.maxX, window.x + window.width) - window.x - window.width
+    let bottom = start.y + max(bounds.maxY, window.y + window.height) - window.y - window.height
+    if window.width <= bounds.width {
+        if previous.left && raw.x <= low + 2 { next.left = true }
+        if previous.right && raw.x >= high - 2 { next.right = true }
+        if abs(low-high) < 0.5 {
+            if next.left { next.right = false }
+        }
+    }
+    if window.height <= bounds.height && previous.bottom && raw.y >= bottom - 2 {
+        next.bottom = true
+    }
+    return next
+}
+
 private func releaseCorrection(initial: WindowGeometry, actual: WindowGeometry,
-                               bounds: CGRect, intent: WallIntent) -> CGPoint? {
+                               bounds: CGRect, intent: WallIntent,
+                               residualTolerance: CGFloat = 12) -> CGPoint? {
     guard sameWindowSize(initial, actual), movedWindow(initial, actual),
           !bounds.isEmpty else { return nil }
     var target = CGPoint(x: actual.x, y: actual.y)
     // Only correct a residual gap when there was a real wall-bound drag.
     // This is a tolerance for deciding whether to correct, not an offset.
-    let residualTolerance: CGFloat = 12
     if actual.width <= bounds.width {
         let minX = bounds.minX
         let maxX = bounds.maxX - actual.width
@@ -358,6 +433,9 @@ private struct ReleaseCandidate {
     let startCursor: CGPoint
     let bounds: CGRect
     var intent: WallIntent
+    var requiresPointerCorrelation = false
+    var confirmedCustomMove = false
+    var lastRawCursor: CGPoint = .zero
 }
 
 private func runSelfTests() -> Bool {
@@ -461,6 +539,21 @@ private func runSelfTests() -> Bool {
         passed = passed && ok
     }
 
+    let motionChecks: [(String, WindowGeometry, CGPoint, Bool)] = [
+        ("custom title window follows pointer", WindowGeometry(x: 140,y: 100,width: 400,height: 300), CGPoint(x: 190,y: 120), true),
+        ("custom title window stationary", WindowGeometry(x: 100,y: 100,width: 400,height: 300), CGPoint(x: 190,y: 120), false),
+        ("custom title window resized", WindowGeometry(x: 140,y: 100,width: 450,height: 300), CGPoint(x: 190,y: 120), false),
+        ("unrelated opposite move", WindowGeometry(x: 60,y: 100,width: 400,height: 300), CGPoint(x: 190,y: 120), false),
+        ("unrelated excessive move", WindowGeometry(x: 400,y: 100,width: 400,height: 300), CGPoint(x: 190,y: 120), false)
+    ]
+    let motionOrigin = WindowGeometry(x: 100,y: 100,width: 400,height: 300)
+    for (name, frame, cursor, expected) in motionChecks {
+        let ok = observedMotionTracksPointer(initial: motionOrigin, current: frame,
+                                            start: CGPoint(x: 150,y: 120), cursor: cursor) == expected
+        print("[\(ok ? "PASS" : "FAIL")] \(name)")
+        passed = passed && ok
+    }
+
     let releaseBounds = CGRect(x: 0, y: 30, width: 1600, height: 890)
     let leftIntent = WallIntent(raw: CGPoint(x: -10, y: 0), delivered: CGPoint(x: 0, y: 0))
     let bottomIntent = WallIntent(raw: CGPoint(x: 0, y: 20), delivered: CGPoint(x: 0, y: 10))
@@ -491,6 +584,30 @@ private func runSelfTests() -> Bool {
         let result = releaseCorrection(initial: initial, actual: actual, bounds: releaseBounds, intent: intent)
         let ok = result == expected
         print("[\(ok ? "PASS" : "FAIL")] release correction: \(name)")
+        passed = passed && ok
+    }
+
+    let edgeStart = WindowGeometry(x: 100,y: 100,width: 400,height: 300)
+    let edgeBox = CGRect(x: 0,y: 0,width: 1000,height: 800)
+    let edgeCursor = CGPoint(x: 150,y: 120)
+    let heldIntent = retainedWallIntent(previous: leftIntent, raw: CGPoint(x: 50,y: 120),
+                                        constrained: CGPoint(x: 50,y: 120),
+                                        start: edgeCursor, window: edgeStart, bounds: edgeBox)
+    let backedAway = retainedWallIntent(previous: heldIntent, raw: CGPoint(x: 65,y: 120),
+                                         constrained: CGPoint(x: 65,y: 120),
+                                         start: edgeCursor, window: edgeStart, bounds: edgeBox)
+    let gapTarget = releaseCorrection(initial: edgeStart,
+                                      actual: WindowGeometry(x: 42,y: 100,width: 400,height: 300),
+                                      bounds: edgeBox, intent: heldIntent, residualTolerance: 96)
+    let noGapWhenBacked = releaseCorrection(initial: edgeStart,
+                                            actual: WindowGeometry(x: 42,y: 100,width: 400,height: 300),
+                                            bounds: edgeBox, intent: backedAway, residualTolerance: 96)
+    let edgeChecks = [("retain left wall intent on equal clamped cursor", heldIntent.left),
+                      ("release wall intent when moving inward", !backedAway.left),
+                      ("confirmed custom-window residual gap closes", gapTarget == CGPoint(x: 0,y: 100)),
+                      ("no snap after deliberately moving inward", noGapWhenBacked == nil)]
+    for (name, ok) in edgeChecks {
+        print("[\(ok ? "PASS" : "FAIL")] \(name)")
         passed = passed && ok
     }
 
@@ -606,7 +723,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
             .appendingPathComponent("Library/Application Support/EdgeGuard", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var status: [String: Any] = [
-            "version": "1.1.1",
+            "version": "1.1.4",
             "accessibilityGranted": accessibilityGranted,
             "eventTapActive": eventTapActive,
             "timestamp": ISO8601DateFormatter().string(from: Date())
@@ -809,7 +926,8 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
 
     private func beginDrag(at point: CGPoint) {
         let diagnostic: ((String) -> Void)? = diagnosticMode ? { [weak self] in self?.recordDiagnostic($0) } : nil
-        guard let hit = windowDragHit(at: point, diagnostic: diagnostic) else {
+        guard let hit = windowDragHit(at: point, diagnostic: diagnostic)
+                           ?? observedCustomWindow(at: point, diagnostic: diagnostic) else {
             recordDiagnostic("hitNotCaptured")
             return
         }
@@ -818,26 +936,24 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
             recordDiagnostic("geometryUnavailable")
             return
         }
-
-        // Explicit title bars may use unified-titlebar height; generic
-        // containers and direct window hits must stay in a narrow top strip.
+        let isBrowser = isBrowserWindow(hit.window)
         let titleAreaHeight = min(CGFloat(hit.roles.contains("AXTitleBar") || hit.roles.first == "AXToolbar" || hit.needsObservedMovement ? 82 : 44), geometry.height)
-        guard point.x >= geometry.x,
-              point.x <= geometry.x + geometry.width,
-              point.y >= geometry.y,
-              point.y <= geometry.y + titleAreaHeight else {
-            recordDiagnostic("outsideTitleArea")
-            return
+        guard CGRect(x: geometry.x, y: geometry.y, width: geometry.width,
+                     height: geometry.height).contains(point) else { return }
+        var observe = hit.needsObservedMovement
+        if point.y > geometry.y + titleAreaHeight {
+            if isBrowser { recordDiagnostic("outsideTitleArea"); return }
+            observe = true
         }
         if let hitRole = hit.roles.first,
            hitRole == "AXGroup" || hitRole == "AXSplitGroup" || hitRole == "AXToolbar" {
             var budget = 64
             if hasObstructingChild(at: point, in: hit.originalHit, budget: &budget) {
-                recordDiagnostic("containerChildAtPoint")
-                return
+                if isBrowser { recordDiagnostic("containerChildAtPoint"); return }
+                observe = true
             }
         }
-        if isBrowserWindow(hit.window) {
+        if isBrowser {
             var budget = 100
             switch browserTabHit(at: point, in: hit.window, budget: &budget) {
             case .blocked:
@@ -850,12 +966,13 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
                 recordDiagnostic("browserTabGeometryClear")
             }
         }
-        if hit.needsObservedMovement {
-            recordDiagnostic("waitingForRealWindowMove")
-        } else {
-            recordDiagnostic("dragCaptured")
+        // Preserve browser safeguards. For other custom/unified title bars,
+        // observe actual window movement rather than trusting AX role labels.
+        if !isBrowser && !hit.roles.contains("AXTitleBar") && hit.roles != ["AXWindow"] {
+            observe = true
         }
-        waitingForRealMove = hit.needsObservedMovement
+        recordDiagnostic(observe ? "waitingForRealWindowMove" : "dragCaptured")
+        waitingForRealMove = observe
 
         draggedWindow = hit.window
         startGeometry = geometry
@@ -866,7 +983,9 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
         visibleBounds = targetScreen.map { cgFrame(for: $0, visible: true) } ?? .zero
         releaseCandidate = ReleaseCandidate(window: hit.window, initial: geometry,
                                             startCursor: point, bounds: visibleBounds,
-                                            intent: WallIntent(raw: point, delivered: point))
+                                            intent: WallIntent(raw: point, delivered: point),
+                                            requiresPointerCorrelation: observe && !isBrowser,
+                                            lastRawCursor: point)
     }
 
     // At most a few throttled AX reads during the start of a drag. For an
@@ -876,7 +995,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
     // distinct frame observations agree. Do not force a crossed window back.
     private func refineDragGeometry() {
         guard let window = draggedWindow, let original = startGeometry else { return }
-        guard geometrySampleCount < 6 else {
+        guard geometrySampleCount < (waitingForRealMove ? 20 : 6) else {
             if waitingForRealMove { resetDrag(preserveRelease: true) }
             return
         }
@@ -901,6 +1020,28 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
             return
         }
         guard movedWindow(original, observed) else { return }
+        // For non-browser custom chrome, one confirmed correlated move of
+        // the same unchanged-size window is enough. If that first event
+        // crossed a wall, retain the original anchor rather than abandoning
+        // the drag; subsequent events use the original edge constraints.
+        if waitingForRealMove, releaseCandidate?.requiresPointerCorrelation == true {
+            guard observedMotionTracksPointer(initial: original, current: observed,
+                                              start: startCursor, cursor: previousDeliveredCursor) else { return }
+            if !fitsProtectedEdges(observed, visibleBounds) {
+                recordDiagnostic("customMoveCapturedAfterCrossing")
+            }
+            // The first AX snapshot can lag the cursor by several events.
+            // Keep the original mouse-down anchor to prevent a false gap.
+            waitingForRealMove = false
+            if var candidate = releaseCandidate {
+                candidate.confirmedCustomMove = true
+                releaseCandidate = candidate
+            }
+            geometrySampleCount = 20
+            recordDiagnostic("observedWindowMoveCaptured")
+            recordDiagnostic("dragCaptured")
+            return
+        }
         guard fitsProtectedEdges(observed, visibleBounds) else {
             if waitingForRealMove {
                 recordDiagnostic("observedMoveAlreadyOutside")
@@ -909,6 +1050,8 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
             return
         }
         if waitingForRealMove {
+            guard observedMotionTracksPointer(initial: original, current: observed,
+                                              start: startCursor, cursor: previousDeliveredCursor) else { return }
             if let prior = lastSampledGeometry, movedWindow(prior, observed) {
                 startGeometry = observed
                 startCursor = previousDeliveredCursor
@@ -941,7 +1084,14 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
                                                            window: candidate.initial,
                                                            bounds: candidate.bounds,
                                                            proposed: raw)
-        candidate.intent = WallIntent(raw: raw, delivered: constrained)
+        if candidate.confirmedCustomMove {
+            candidate.intent = retainedWallIntent(previous: candidate.intent, raw: raw,
+                                                  constrained: constrained, start: candidate.startCursor,
+                                                  window: candidate.initial, bounds: candidate.bounds)
+        } else {
+            candidate.intent = WallIntent(raw: raw, delivered: constrained)
+        }
+        candidate.lastRawCursor = raw
         releaseCandidate = candidate
     }
 
@@ -950,7 +1100,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
         let generation = dragGeneration
         // Let the receiving app process mouse-up first. Never correct an
         // ongoing drag, never retry a write, and cancel if a new drag starts.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) { [weak self] in
             guard let self, self.enabled, self.dragGeneration == generation,
                   self.accessibilityGranted,
                   AXUIElementSetMessagingTimeout(candidate.window, 0.15) == .success,
@@ -960,8 +1110,15 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
                 self.recordDiagnostic("releaseNoConfirmedMove")
                 return
             }
+            if candidate.requiresPointerCorrelation && !candidate.confirmedCustomMove &&
+                !observedMotionTracksPointer(initial: candidate.initial, current: actual,
+                                             start: candidate.startCursor, cursor: candidate.lastRawCursor) {
+                self.recordDiagnostic("releaseUnrelatedMove")
+                return
+            }
             guard var target = releaseCorrection(initial: candidate.initial, actual: actual,
-                                                  bounds: candidate.bounds, intent: candidate.intent) else {
+                                                  bounds: candidate.bounds, intent: candidate.intent,
+                                                  residualTolerance: candidate.confirmedCustomMove ? 96 : 12) else {
                 self.recordDiagnostic("releaseAlreadyAligned")
                 return
             }
@@ -1037,10 +1194,18 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
             updateReleaseIntent(raw: raw, delivered: delivered)
             let rawDelta = CGPoint(x: CGFloat(event.getIntegerValueField(.mouseEventDeltaX)),
                                    y: CGFloat(event.getIntegerValueField(.mouseEventDeltaY)))
-            let delta = correctedDragDelta(rawDelta: rawDelta,
+            var delta = correctedDragDelta(rawDelta: rawDelta,
                                            previousRaw: previousRawCursor,
                                            previousDelivered: previousDeliveredCursor,
                                            raw: raw, delivered: delivered)
+            if releaseCandidate?.confirmedCustomMove == true {
+                delta.x = delivered.x - previousDeliveredCursor.x
+                // The top edge is unmodified; only normalize vertical motion
+                // when the bottom wall is actually clipping it.
+                if delivered.y != raw.y || previousDeliveredCursor.y != previousRawCursor.y {
+                    delta.y = delivered.y - previousDeliveredCursor.y
+                }
+            }
             recordDiagnostic("dragDelivered")
             if delivered != raw {
                 recordDiagnostic("dragClamped")

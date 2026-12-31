@@ -6,11 +6,11 @@ EdgeGuard does not connect to the network and does not collect, transmit, or sto
 
 The application uses macOS Accessibility APIs and a CGEvent Tap solely to:
 
-- identify the window underneath a mouse-down event;
+- identify the window underneath a mouse-down event; for ordinary custom-chrome apps, use visible WindowServer geometry and the owning process identifier to resolve an unambiguous AX window (without reading names, titles or contents);
 - read that window's position and size, native accessibility roles, and control rectangles to distinguish browser tabs and other controls from a window drag;
 - read the usable bounds of the active display;
 - constrain absolute mouse-drag location and relative motion at the left, right and bottom display edges before macOS moves the window;
-- after release, if the same window has actually moved without resizing, optionally set its position at most once to resolve a remaining protected-edge overflow or small wall-contact gap. The top remains managed by macOS.
+- after release, if the same window has actually moved without resizing, optionally set its position at most once to resolve a remaining protected-edge overflow or confirmed wall-contact gap. The top remains managed by macOS.
 
 EdgeGuard does **not** read keyboard input, clipboard data, window contents, screenshots, documents, browser data, account information, or network traffic. It observes mouse-down, drag and release events only for window movement. It keeps a local health status with version, timestamp and permission state. The optional `--diagnose-drags` mode adds bounded aggregate counts of native role paths, capture/rejection reasons and clamp events; it does not record titles, text, pointer coordinates or keystrokes. Normal startup disables diagnostics and replaces the health status.
 

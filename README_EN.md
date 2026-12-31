@@ -63,7 +63,7 @@ Each display uses its own visible frame. EdgeGuard protects the left, right, and
 
 ## Known limitations
 
-- Custom title bars expose different accessibility trees. EdgeGuard passes ambiguous hits through rather than accidentally intercepting tabs, buttons or content.
+- Custom title bars expose different accessibility trees. For ordinary apps, EdgeGuard can identify the frontmost candidate by window geometry and wait for confirmed movement of that same window; browsers retain tab-specific safeguards. Ambiguous gestures pass through.
 - Native macOS tiling and filling may still occur if enabled; EdgeGuard itself does not tile, resize or change those preferences.
 - Tab dragging in non-fullscreen filled windows was verified in Chrome and Edge. Safari and other app versions merit testing in their actual environments.
 - Windows larger than the usable display area cannot be guaranteed to fit every boundary simultaneously. macOS permissions, custom window behavior and accessibility response times can limit protection; a very fast drag may show one brief position adjustment.
@@ -80,7 +80,7 @@ The resulting app is written to `dist/EdgeGuard.app`. Run self-tests with `dist/
 
 ## Privacy
 
-EdgeGuard uses mouse-down, drag and release events, window geometry, display bounds, and native accessibility roles and control rectangles to identify real window drags. It does not read keyboard input, clipboard content, window content, user files, or network traffic. Local health status stores version, time and permission state; optional anonymous aggregate diagnostic counters are disabled by default. See [SECURITY.md](SECURITY.md).
+EdgeGuard uses mouse-down, drag and release events, window geometry, display bounds, foreground-window process identifiers, and native accessibility roles and control rectangles to identify real window drags. It does not read keyboard input, clipboard content, window content, user files, or network traffic. Local health status stores version, time and permission state; optional anonymous aggregate diagnostic counters are disabled by default. See [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
