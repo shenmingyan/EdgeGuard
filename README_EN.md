@@ -2,20 +2,33 @@
   <img src="Assets/AppIcon-1024.png" width="128" alt="EdgeGuard icon">
   <h1>EdgeGuard</h1>
   <p><strong>Make macOS windows stop at the left, right, and bottom screen edges like they hit a physical wall.</strong></p>
-  <p>No automatic tiling · No automatic resizing · Avoids repeated snap-back · Sidecar and multi-display support</p>
+  <p>Free & open source · Keep your window size · No forced tiling · No account</p>
+
+  **[Download EdgeGuard (Apple silicon)](https://github.com/shenmingyan/EdgeGuard/releases/latest/download/EdgeGuard.zip)** · [Release notes](https://github.com/shenmingyan/EdgeGuard/releases/latest)
 
   [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](https://github.com/shenmingyan/EdgeGuard/releases)
   [![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)](Sources/EdgeGuard/main.swift)
   [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+  [![Release](https://img.shields.io/github/v/release/shenmingyan/EdgeGuard)](https://github.com/shenmingyan/EdgeGuard/releases/latest)
 
   [简体中文](README.md) · **English**
 </div>
 
-## What is EdgeGuard?
+## Keep windows on screen without tiling them
 
-EdgeGuard is a free, open-source, native macOS menu-bar utility that protects the left, right, and bottom edges of dragged windows using actual window geometry and the current display’s usable bounds. The top edge and menu bar remain under native macOS control.
+EdgeGuard is a free, open-source, native macOS menu-bar utility. Sometimes you just want to move a window against the screen edge, without losing part of it off-screen or changing its size. EdgeGuard adds invisible walls to the left, right and bottom of your usable display area. Drag a normal window against an edge and it stops while keeping its size; macOS still handles the top edge. To avoid native tiling, see the recommended macOS settings below.
 
-Instead of moving a window back after it has crossed an edge, EdgeGuard constrains the location and relative motion of window-drag events before AppKit receives them, reducing overshoot and repeated snap-back. If the same confirmed moved window still crosses a protected edge or leaves a small wall-contact gap after release, EdgeGuard performs at most one position correction. It never continuously pulls the window back, changes its size, or enforces a top edge.
+<div align="center">
+  <img src="Assets/EdgeGuard-demo-en.gif" width="920" alt="Illustrated comparison of window dragging with EdgeGuard disabled and enabled">
+  <p><sub>Illustration of the intended boundary behaviour, not a live screen recording.</sub></p>
+</div>
+
+| What you want to do | EdgeGuard |
+|---|---|
+| Drag to the left or right edge | Stops the window without resizing |
+| Drag towards the Dock | Keeps the window above the usable bottom edge |
+| Drag browser tabs | Preserves native tab operations |
+| Move to another display | Hold `⌥ Option` to temporarily bypass the wall |
 
 ## Features
 
@@ -31,6 +44,7 @@ Instead of moving a window back after it has crossed an edge, EdgeGuard constrai
 ## Requirements
 
 - macOS 14 Sonoma or later
+- The prebuilt release is Apple silicon (arm64). Intel Mac users can try building from source; Intel hardware has not been verified.
 - Window-control permission: System & App Protection Override on macOS 27.3 and later (prefer selected apps), or Accessibility on older macOS versions
 
 ## Installation
@@ -56,6 +70,10 @@ Consider turning off:
 - **Drag windows to menu bar to fill screen**.
 
 With these options disabled, EdgeGuard only constrains window position and macOS will not tile or fill the window at an edge. You may keep either option enabled if you still want that native tiling behavior; EdgeGuard never changes these preferences automatically.
+
+## How it works
+
+EdgeGuard constrains window drag coordinates and relative motion before AppKit processes the events. When the same confirmed window still overflows or leaves a small gap, it may make at most one position correction on release. It never continuously pulls the window back, resizes it, or enforces the top boundary.
 
 ## Multi-display and Sidecar
 
@@ -84,7 +102,7 @@ EdgeGuard uses mouse-down, drag and release events, window geometry, display bou
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+If EdgeGuard makes your desktop easier to use, consider starring the project. For compatibility issues, [open an issue](https://github.com/shenmingyan/EdgeGuard/issues/new) with your macOS version, app name and reproduction steps; no private window content is needed. Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

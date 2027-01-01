@@ -2,7 +2,9 @@
   <img src="Assets/AppIcon-1024.png" width="128" alt="EdgeGuard icon">
   <h1>EdgeGuard</h1>
   <p><strong>让 macOS 窗口在屏幕左、右、下边缘像碰到实体墙一样停止。</strong></p>
-  <p>不主动平铺 · 不主动缩放 · 避免反复回弹 · 支持随航与多显示器</p>
+  <p>免费开源 · 保持窗口原有尺寸 · 不强制分屏 · 无需注册</p>
+
+  **[立即下载 EdgeGuard（Apple 芯片）](https://github.com/shenmingyan/EdgeGuard/releases/latest/download/EdgeGuard.zip)** · [查看版本与更新日志](https://github.com/shenmingyan/EdgeGuard/releases/latest)
 
   [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)](https://github.com/shenmingyan/EdgeGuard/releases)
   [![Swift](https://img.shields.io/badge/Swift-5-orange?logo=swift)](Sources/EdgeGuard/main.swift)
@@ -14,11 +16,21 @@
 
 ---
 
-## EdgeGuard 是什么？
+## 窗口不用分屏，也能精准停在边缘
 
-EdgeGuard 是一个免费、开源、原生的 macOS 菜单栏工具。拖动窗口时，它会根据实际窗口几何与当前显示器的可用区域，约束窗口的左、右和下边缘。顶部菜单栏边界由 macOS 原生管理，EdgeGuard 不修改顶部拖动。
+EdgeGuard 是一个免费开源的 macOS 原生菜单栏工具。你有没有遇到过这种情况？只是想把窗口拖到屏幕边上，它却滑出屏幕，或者被系统自动分屏。EdgeGuard 为屏幕的左、右和下边缘加上一道无形的墙：普通窗口碰到边缘就停下，保持原有尺寸，顶部依然交给 macOS。若需要避免系统原生分屏，可按下文调整 macOS 的平铺设置。
 
-传统窗口工具通常在窗口越界后再把它移动回来，因此会出现弹回动画、延迟或抖动。EdgeGuard 会在 AppKit 收到拖动事件**之前**约束窗口拖动事件的位置与相对移动量，以减少越界和反复回弹。对已经确认移动的同一窗口，如果释放鼠标后仍然越界或在撞墙位置留下小缝，会最多执行一次位置纠偏；不会持续回拉、主动缩放或改变顶部边界。
+<div align="center">
+  <img src="Assets/EdgeGuard-demo-zh.gif" width="920" alt="EdgeGuard 开启与关闭时的窗口贴边效果示意动画">
+  <p><sub>功能示意动画：左侧为关闭时可能出现的越界，右侧为开启后的边缘约束。非实机录屏。</sub></p>
+</div>
+
+| 你想做什么 | EdgeGuard 的表现 |
+|---|---|
+| 把窗口拖到左右边缘 | 保持窗口尺寸，在边缘停下 |
+| 把窗口拖到 Dock 上方 | 保护底部可用区域 |
+| 拖动浏览器标签页 | 保留浏览器的原生操作 |
+| 移到另一块屏幕 | 按住 `⌥ Option` 临时绕过约束 |
 
 ## 功能特点
 
@@ -35,7 +47,7 @@ EdgeGuard 是一个免费、开源、原生的 macOS 菜单栏工具。拖动窗
 ## 系统要求
 
 - macOS 14 Sonoma 或更高版本
-- Apple 芯片或 Intel Mac（源码可在对应架构编译）
+- 当前预编译下载包适用于 Apple 芯片 Mac（arm64）；Intel Mac 可尝试从源码构建，尚未完成 Intel 实机验证。
 - 窗口控制权限，用于识别窗口几何、原生界面角色并约束拖动事件
 
 ## 安装
@@ -120,7 +132,7 @@ dist/EdgeGuard.app
 
 ```text
 EdgeGuard/
-├── Assets/                 # 应用图标
+├── Assets/                 # 应用图标与功能演示
 ├── Resources/              # LaunchAgent 示例
 ├── Scripts/build.sh        # 可复现构建脚本
 └── Sources/EdgeGuard/      # Swift 源码
@@ -128,7 +140,7 @@ EdgeGuard/
 
 ## 贡献
 
-欢迎提交 Issue、功能建议和 Pull Request。贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+如果 EdgeGuard 让你的窗口操作更顺手，欢迎点个 Star。遇到不兼容的应用或窗口，请 [提交 Issue](https://github.com/shenmingyan/EdgeGuard/issues/new)，注明 macOS 版本、应用名称与复现步骤（无需提供隐私内容）。也欢迎功能建议和 Pull Request；贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可证
 
