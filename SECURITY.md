@@ -6,7 +6,7 @@ EdgeGuard does not connect to the network and does not collect, transmit, or sto
 
 The application uses macOS Accessibility APIs and a CGEvent Tap solely to:
 
-- identify the window underneath a mouse-down event; for ordinary custom-chrome apps, use visible WindowServer geometry and the owning process identifier to resolve an unambiguous AX window (without reading names, titles or contents);
+- identify the window underneath a mouse-down event; cross-check AX hits against visible WindowServer stacking order, geometry and owning process identifiers, and resolve ambiguous ordinary windows only when the match is unique (without reading names, titles or contents);
 - read that window's position and size, native accessibility roles, and control rectangles to distinguish browser tabs and other controls from a window drag;
 - read the usable bounds of the active display;
 - constrain absolute mouse-drag location and relative motion at the left, right and bottom display edges before macOS moves the window;

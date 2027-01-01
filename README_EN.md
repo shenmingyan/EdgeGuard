@@ -63,9 +63,9 @@ Each display uses its own visible frame. EdgeGuard protects the left, right, and
 
 ## Known limitations
 
-- Custom title bars expose different accessibility trees. For ordinary apps, EdgeGuard can identify the frontmost candidate by window geometry and wait for confirmed movement of that same window; browsers retain tab-specific safeguards. Ambiguous gestures pass through.
+- Custom title bars expose different accessibility trees. EdgeGuard cross-checks accessibility hits against the actual WindowServer stacking order and geometry, avoiding hits on obscured windows. For ambiguous hits in ordinary apps, it waits for confirmed movement of that same window; browsers retain tab-specific safeguards. Unconfirmed gestures pass through.
 - Native macOS tiling and filling may still occur if enabled; EdgeGuard itself does not tile, resize or change those preferences.
-- Tab dragging in non-fullscreen filled windows was verified in Chrome and Edge. Safari and other app versions merit testing in their actual environments.
+- Version 1.1.5 fixes obscured-window hits such as iPhone Mirroring and passed a real iPhone Mirroring check and 71 automated self-tests. Version 1.1.4 was checked with WeChat, Music, ordinary windows and Chrome/Edge tab dragging. Other macOS and app versions merit testing in their actual environments.
 - Windows larger than the usable display area cannot be guaranteed to fit every boundary simultaneously. macOS permissions, custom window behavior and accessibility response times can limit protection; a very fast drag may show one brief position adjustment.
 
 ## Build from source

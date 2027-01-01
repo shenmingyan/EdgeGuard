@@ -225,47 +225,87 @@ private func windowDragHit(at point: CGPoint, diagnostic: ((String) -> Void)? = 
     return nil
 }
 
-// Custom chrome may expose only AXApplication or unknown control roles.
-// Pick the frontmost normal window by geometry, then resolve that exact
-// window through AX.  Never inspect names, titles or content, never capture
-// a browser tab through this fallback, and never bypass AX permission.
-private func observedCustomWindow(at point: CGPoint, diagnostic: ((String) -> Void)? = nil) -> WindowDragHit? {
+// AX hit testing can "see through" custom title bars, including native
+// system windows. Resolve the topmost normal WindowServer frame independently
+// of the accessibility hit before choosing a drag target.
+private struct VisibleWindowIdentity {
+    let pid: pid_t
+    let frame: CGRect
+}
+
+private func sameVisibleWindow(_ candidate: VisibleWindowIdentity,
+                               _ front: VisibleWindowIdentity,
+                               tolerance: CGFloat = 3) -> Bool {
+    candidate.pid == front.pid &&
+        abs(candidate.frame.minX - front.frame.minX) <= tolerance &&
+        abs(candidate.frame.minY - front.frame.minY) <= tolerance &&
+        abs(candidate.frame.width - front.frame.width) <= tolerance &&
+        abs(candidate.frame.height - front.frame.height) <= tolerance
+}
+
+private func visibleIdentity(of window: AXUIElement) -> VisibleWindowIdentity? {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(window, &pid) == .success,
+          let g = geometry(of: window) else { return nil }
+    return VisibleWindowIdentity(pid: pid,
+                                 frame: CGRect(x: g.x, y: g.y, width: g.width, height: g.height))
+}
+
+private func frontmostNormalWindow(at point: CGPoint) -> VisibleWindowIdentity? {
     guard AXIsProcessTrusted(),
           let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                               kCGNullWindowID) as? [[String: Any]] else { return nil }
     for row in rows {
         guard (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
               let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-              pid != ProcessInfo.processInfo.processIdentifier,
               let rawBounds = row[kCGWindowBounds as String] as? [String: CGFloat],
               let x = rawBounds["X"], let y = rawBounds["Y"],
-              let w = rawBounds["Width"], let h = rawBounds["Height"] else { continue }
+              let w = rawBounds["Width"], let h = rawBounds["Height"],
+              w > 0, h > 0 else { continue }
+        if let alpha = row[kCGWindowAlpha as String] as? NSNumber, alpha.doubleValue <= 0 { continue }
         let frame = CGRect(x: x, y: y, width: w, height: h)
-        guard frame.contains(point) else { continue }
-        // Do not fall through a frontmost browser or inaccessible app to
-        // some unrelated window underneath it.
-        if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-           browserBundleIDs.contains(id) { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        guard AXUIElementSetMessagingTimeout(app, 0.06) == .success else { return nil }
-        var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
-              let windows = raw as? [AXUIElement] else { return nil }
-        // The AX window and WindowServer frame must describe the same
-        // visible window. Ambiguous matches are deliberately left alone.
-        let matches = windows.prefix(32).filter { window in
-            guard AXUIElementSetMessagingTimeout(window, 0.04) == .success,
-                  let g = geometry(of: window) else { return false }
-            return abs(g.x-x) <= 3 && abs(g.y-y) <= 3 &&
-                   abs(g.width-w) <= 3 && abs(g.height-h) <= 3
-        }
-        guard matches.count == 1, let window = matches.first,
-              !isBrowserWindow(window) else { diagnostic?("fallbackNoUniqueWindow"); return nil }
-        diagnostic?("fallbackMatchedWindow")
-        return WindowDragHit(window: window, originalHit: window,
-                             roles: ["AXWindow"], needsObservedMovement: true)
+        if frame.contains(point) { return VisibleWindowIdentity(pid: pid, frame: frame) }
     }
     return nil
+}
+
+// Choose exactly the topmost normal window; never fall through to another
+// process or another window from the same app. Browser tabs retain their
+// strict AX hit path. Other ambiguous hits require observed real movement.
+private func observedCustomWindow(_ front: VisibleWindowIdentity,
+                                  diagnostic: ((String) -> Void)? = nil) -> WindowDragHit? {
+    guard front.pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+    if let id = NSRunningApplication(processIdentifier: front.pid)?.bundleIdentifier,
+       browserBundleIDs.contains(id) { return nil }
+    let app = AXUIElementCreateApplication(front.pid)
+    guard AXUIElementSetMessagingTimeout(app, 0.06) == .success else { return nil }
+    var raw: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
+          let windows = raw as? [AXUIElement] else { return nil }
+    let matches = windows.prefix(32).filter { window in
+        guard AXUIElementSetMessagingTimeout(window, 0.04) == .success,
+              role(of: window) == "AXWindow",
+              let identity = visibleIdentity(of: window) else { return false }
+        return sameVisibleWindow(identity, front)
+    }
+    guard matches.count == 1, let window = matches.first,
+          !isBrowserWindow(window) else { diagnostic?("fallbackNoUniqueWindow"); return nil }
+    diagnostic?("fallbackMatchedWindow")
+    return WindowDragHit(window: window, originalHit: window,
+                         roles: ["AXWindow"], needsObservedMovement: true)
+}
+
+private func verifiedWindowDragHit(at point: CGPoint,
+                                   diagnostic: ((String) -> Void)? = nil) -> WindowDragHit? {
+    let front = frontmostNormalWindow(at: point)
+    let hit = windowDragHit(at: point, diagnostic: diagnostic)
+    // If window-server information is unavailable, preserve the strict
+    // accessibility hit path rather than disabling all normal title bars.
+    guard let front else { return hit }
+    if let hit, let identity = visibleIdentity(of: hit.window),
+       sameVisibleWindow(identity, front) { return hit }
+    if hit != nil { diagnostic?("hitBehindVisibleWindow") }
+    return observedCustomWindow(front, diagnostic: diagnostic)
 }
 
 private func observedMotionTracksPointer(initial: WindowGeometry, current: WindowGeometry,
@@ -637,6 +677,22 @@ private func runSelfTests() -> Bool {
         print("[\(ok ? "PASS" : "FAIL")] \(name)")
         passed = passed && ok
     }
+    // Regression: the system accessibility hit can resolve to an app
+    // behind the visible window, even when the mouse is within both.
+    let mirrorFrame = CGRect(x: 984, y: 33, width: 432, height: 947)
+    let front = VisibleWindowIdentity(pid: 1849, frame: mirrorFrame)
+    let hitCases: [(String, VisibleWindowIdentity, Bool)] = [
+        ("visible window matches AX frame", front, true),
+        ("AX hit behind mirror", VisibleWindowIdentity(pid: 1787, frame: CGRect(x: 0, y: 33, width: 1728, height: 1008)), false),
+        ("same-size window from different process", VisibleWindowIdentity(pid: 1787, frame: mirrorFrame), false),
+        ("same process different window", VisibleWindowIdentity(pid: 1849, frame: mirrorFrame.offsetBy(dx: 50, dy: 0)), false),
+        ("small AX geometry rounding", VisibleWindowIdentity(pid: 1849, frame: mirrorFrame.offsetBy(dx: 2, dy: -1)), true)
+    ]
+    for (name, hit, expected) in hitCases {
+        let ok = sameVisibleWindow(hit, front) == expected
+        print("[\(ok ? "PASS" : "FAIL")] \(name)")
+        passed = passed && ok
+    }
     return passed
 }
 
@@ -723,7 +779,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
             .appendingPathComponent("Library/Application Support/EdgeGuard", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var status: [String: Any] = [
-            "version": "1.1.4",
+            "version": "1.1.5",
             "accessibilityGranted": accessibilityGranted,
             "eventTapActive": eventTapActive,
             "timestamp": ISO8601DateFormatter().string(from: Date())
@@ -926,8 +982,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
 
     private func beginDrag(at point: CGPoint) {
         let diagnostic: ((String) -> Void)? = diagnosticMode ? { [weak self] in self?.recordDiagnostic($0) } : nil
-        guard let hit = windowDragHit(at: point, diagnostic: diagnostic)
-                           ?? observedCustomWindow(at: point, diagnostic: diagnostic) else {
+        guard let hit = verifiedWindowDragHit(at: point, diagnostic: diagnostic) else {
             recordDiagnostic("hitNotCaptured")
             return
         }
