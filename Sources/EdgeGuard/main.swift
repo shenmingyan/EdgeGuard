@@ -478,6 +478,28 @@ private struct ReleaseCandidate {
     var lastRawCursor: CGPoint = .zero
 }
 
+// A snapshot is acknowledged only after its side effect succeeds. In normal
+// operation repeated permission checks do not recreate unchanged menus or
+// write unchanged health status. Diagnostic mode can explicitly force refresh.
+private struct RefreshGate<State: Equatable> {
+    private var last: State?
+    func needsRefresh(_ state: State, force: Bool = false) -> Bool {
+        force || last != state
+    }
+    mutating func didRefresh(_ state: State) { last = state }
+}
+
+private struct HealthSnapshot: Equatable {
+    let accessibilityGranted: Bool
+    let eventTapActive: Bool
+}
+
+private struct MenuSnapshot: Equatable {
+    let enabled: Bool
+    let health: HealthSnapshot
+    let startup: SMAppService.Status
+}
+
 private func runSelfTests() -> Bool {
     let window = WindowGeometry(x: 100, y: 80, width: 400, height: 300)
     let cursor = CGPoint(x: 150, y: 100)
@@ -693,6 +715,34 @@ private func runSelfTests() -> Bool {
         print("[\(ok ? "PASS" : "FAIL")] \(name)")
         passed = passed && ok
     }
+    var gate = RefreshGate<HealthSnapshot>()
+    let allowed = HealthSnapshot(accessibilityGranted: true, eventTapActive: true)
+    let unavailable = HealthSnapshot(accessibilityGranted: true, eventTapActive: false)
+    let denied = HealthSnapshot(accessibilityGranted: false, eventTapActive: false)
+    let initial = gate.needsRefresh(allowed)
+    let retry = gate.needsRefresh(allowed) // failed write was not acknowledged
+    gate.didRefresh(allowed)
+    let unchanged = !gate.needsRefresh(allowed)
+    let tapChanged = gate.needsRefresh(unavailable)
+    let permissionChanged = gate.needsRefresh(denied)
+    let diagnostics = gate.needsRefresh(allowed, force: true)
+    var menuGate = RefreshGate<MenuSnapshot>()
+    let menu = MenuSnapshot(enabled: true, health: allowed, startup: .enabled)
+    menuGate.didRefresh(menu)
+    let menuUnchanged = !menuGate.needsRefresh(menu)
+    let pauseChanged = menuGate.needsRefresh(MenuSnapshot(enabled: false, health: allowed, startup: .enabled))
+    let startupChanged = menuGate.needsRefresh(MenuSnapshot(enabled: true, health: allowed, startup: .notRegistered))
+    let refreshCases = [
+        ("initial status refresh", initial), ("failed write can retry", retry),
+        ("unchanged status skips refresh", unchanged), ("event tap change refreshes", tapChanged),
+        ("permission change refreshes", permissionChanged), ("diagnostics force refresh", diagnostics),
+        ("unchanged menu skips rebuild", menuUnchanged), ("pause state refreshes menu", pauseChanged),
+        ("login setting refreshes menu", startupChanged)
+    ]
+    for (name, ok) in refreshCases {
+        print("[\(ok ? "PASS" : "FAIL")] \(name)")
+        passed = passed && ok
+    }
     return passed
 }
 
@@ -713,6 +763,12 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
     private var accessibilityGranted = false
     private var eventTapActive = false
     private var enabled = true
+    private var menuRefresh = RefreshGate<MenuSnapshot>()
+    private var healthRefresh = RefreshGate<HealthSnapshot>()
+
+    private var healthSnapshot: HealthSnapshot {
+        HealthSnapshot(accessibilityGranted: accessibilityGranted, eventTapActive: eventTapActive)
+    }
     private let diagnosticMode = CommandLine.arguments.contains("--diagnose-drags")
     private var dragDiagnostics: [String: Int] = [:]
 
@@ -775,21 +831,27 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
     }
 
     private func writeHealthStatus() {
+        let snapshot = healthSnapshot
+        guard healthRefresh.needsRefresh(snapshot, force: diagnosticMode) else { return }
         let directory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/EdgeGuard", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var status: [String: Any] = [
-            "version": "1.1.5",
-            "accessibilityGranted": accessibilityGranted,
-            "eventTapActive": eventTapActive,
+            "version": "1.1.6",
+            "accessibilityGranted": snapshot.accessibilityGranted,
+            "eventTapActive": snapshot.eventTapActive,
             "timestamp": ISO8601DateFormatter().string(from: Date())
         ]
         if diagnosticMode {
             status["dragDiagnostics"] = dragDiagnostics
             status["tapCurrentlyEnabled"] = eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
         }
-        if let data = try? JSONSerialization.data(withJSONObject: status, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: directory.appendingPathComponent("health.json"), options: .atomic)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: status, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: directory.appendingPathComponent("health.json"), options: .atomic)
+            healthRefresh.didRefresh(snapshot)
+        } catch {
+            // Leave the snapshot unacknowledged so the next permission check retries.
         }
     }
 
@@ -849,6 +911,8 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
     }
 
     private func rebuildMenu() {
+        let snapshot = MenuSnapshot(enabled: enabled, health: healthSnapshot, startup: launchAtLoginStatus)
+        guard menuRefresh.needsRefresh(snapshot) else { return }
         let menu = NSMenu()
         let state = NSMenuItem(title: enabled ? "边界保护：已启用" : "边界保护：已暂停",
                                action: #selector(toggleEnabled), keyEquivalent: "")
@@ -871,7 +935,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
         menu.addItem(permission)
 
         let startupTitle: String
-        switch launchAtLoginStatus {
+        switch snapshot.startup {
         case .enabled:
             startupTitle = "开机自动启动"
         case .requiresApproval:
@@ -882,7 +946,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
         let startup = NSMenuItem(title: startupTitle,
                                  action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         startup.target = self
-        startup.state = launchAtLoginStatus == .enabled ? .on : .off
+        startup.state = snapshot.startup == .enabled ? .on : .off
         menu.addItem(startup)
 
         menu.addItem(.separator())
@@ -890,6 +954,7 @@ final class EdgeGuardController: NSObject, NSApplicationDelegate {
         quit.target = self
         menu.addItem(quit)
         statusItem.menu = menu
+        menuRefresh.didRefresh(snapshot)
     }
 
     @objc private func toggleEnabled() {

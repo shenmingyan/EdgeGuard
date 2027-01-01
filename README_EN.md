@@ -83,7 +83,7 @@ Each display uses its own visible frame. EdgeGuard protects the left, right, and
 
 - Custom title bars expose different accessibility trees. EdgeGuard cross-checks accessibility hits against the actual WindowServer stacking order and geometry, avoiding hits on obscured windows. For ambiguous hits in ordinary apps, it waits for confirmed movement of that same window; browsers retain tab-specific safeguards. Unconfirmed gestures pass through.
 - Native macOS tiling and filling may still occur if enabled; EdgeGuard itself does not tile, resize or change those preferences.
-- Version 1.1.5 fixes obscured-window hits such as iPhone Mirroring and passed a real iPhone Mirroring check and 71 automated self-tests. Version 1.1.4 was checked with WeChat, Music, ordinary windows and Chrome/Edge tab dragging. Other macOS and app versions merit testing in their actual environments.
+- Version 1.1.6 reduces redundant menu refreshes and status writes and passes 80 automated self-tests. Previous builds were checked with iPhone Mirroring, WeChat, Music, ordinary windows and Chrome/Edge tab dragging. Other macOS and app versions merit testing in their actual environments.
 - Windows larger than the usable display area cannot be guaranteed to fit every boundary simultaneously. macOS permissions, custom window behavior and accessibility response times can limit protection; a very fast drag may show one brief position adjustment.
 
 ## Build from source
@@ -98,7 +98,7 @@ The resulting app is written to `dist/EdgeGuard.app`. Run self-tests with `dist/
 
 ## Privacy
 
-EdgeGuard uses mouse-down, drag and release events, window geometry, display bounds, foreground-window process identifiers, and native accessibility roles and control rectangles to identify real window drags. It does not read keyboard input, clipboard content, window content, user files, or network traffic. Local health status stores version, time and permission state; optional anonymous aggregate diagnostic counters are disabled by default. See [SECURITY.md](SECURITY.md).
+EdgeGuard uses mouse-down, drag and release events, window geometry, display bounds, foreground-window process identifiers, and native accessibility roles and control rectangles to identify real window drags. It does not read keyboard input, clipboard content, window content, user files, or network traffic. Local health status stores version, time and permission state. Since 1.1.6, normal mode writes only on startup or a state change (the timestamp is the last status update); permissions are still checked every two seconds. Optional anonymous aggregate diagnostic counters are disabled by default. See [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
